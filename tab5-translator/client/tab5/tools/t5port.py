@@ -14,7 +14,8 @@ one of them must never be flashed.
 """
 import glob, os, platform, sys
 
-TAB5 = "30:ED:A0:E2:EF:41"
+# T5_SERIAL picks another Tab5 explicitly (e.g. the second unit E8:F6:0A:E2:EC:B5); never "the first port"
+TAB5 = os.environ.get("T5_SERIAL", "30:ED:A0:E2:EF:41")
 
 def _mac_ports():
     try:

@@ -10,7 +10,7 @@
 set -euo pipefail
 if [ "$(uname -s)" = Darwin ]; then            # MacBook: esptool from the tool folder's Python, port found by USB serial
   PY="${T5_PY:-$HOME/t5/venv/bin/python}"
-  DEV=$("$PY" "$(dirname "$0")/t5port.py") || { echo "Tab5 30:ED:A0:E2:EF:41 not on USB"; exit 2; }
+  DEV=$("$PY" "$(dirname "$0")/t5port.py") || { echo "Tab5 ${T5_SERIAL:-30:ED:A0:E2:EF:41} not on USB"; exit 2; }
   ESPTOOL=("$PY" -m esptool)
 else
   DEV=/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_30:ED:A0:E2:EF:41-if00
