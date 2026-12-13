@@ -169,6 +169,9 @@ static void scale_into(const uint16_t *src, int w, int h, uint16_t *dst, bool mi
 
 // ================= back camera: Seeed XIAO ESP32S3 Sense + OV3660 over Wi-Fi (satellites/xiao-cam) =================
 // /frame = VGA JPEG for the viewfinder, /capture = 2048x1536 JPEG sent to OCR untouched. Found by mDNS (_pappcam._tcp).
+// 0.5.0: the XIAO back camera is gone from this unit (Erick, 2026-12-12): the Tab5 front camera is the only source.
+// Set to 1 to bring the source button and the XIAO code path back.
+#define PAPP_BACK_CAM 0
 static volatile bool s_back;                 // source: false = Tab5 front camera, true = XIAO on the back
 static int s_brot;                           // 0..3 x 90° for the viewfinder/result (mounting orientation)
 static char s_bcam[48];                      // "http://ip:port" or ""
@@ -467,6 +470,7 @@ static void src_tick(lv_timer_t *t)            // the XIAO can appear/disappear 
 }
 static void on_src(lv_event_t *e)
 {
+    if (!PAPP_BACK_CAM) return;
     s_back = !s_back; settings_set_u8("bcam", s_back);     // cam_task switches loops on its own
     memset(s_prev, 0, s_prev_sz); lv_obj_invalidate(c_img);
     src_tick(NULL);
@@ -558,6 +562,7 @@ void cam_app_open(void)
         lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(row, 8, 0);
         c_src = pill(row, "", C_PANEL, f18);
         lv_obj_add_event_cb(c_src, on_src, LV_EVENT_CLICKED, NULL);
+        if (!PAPP_BACK_CAM) lv_obj_add_flag(c_src, LV_OBJ_FLAG_HIDDEN);
         lv_obj_t *mi = pill(row, LV_SYMBOL_SHUFFLE, C_PANEL, f18);
         lv_obj_add_event_cb(mi, on_mirror, LV_EVENT_CLICKED, NULL);
         src_label();
@@ -566,7 +571,7 @@ void cam_app_open(void)
         lv_obj_set_style_text_align(l_st, LV_TEXT_ALIGN_CENTER, 0);
         build_result();
         eng_set(1);                                              // Erick 11-08: VL ("mejor") gives clearly better answers
-        s_back = settings_get_u8("bcam", 0); s_brot = settings_get_u8("brot", 0) & 3;
+        s_back = PAPP_BACK_CAM ? settings_get_u8("bcam", 0) : false; s_brot = settings_get_u8("brot", 0) & 3;
         src_tick(NULL);
         lv_timer_create(src_tick, 500, NULL);
     }

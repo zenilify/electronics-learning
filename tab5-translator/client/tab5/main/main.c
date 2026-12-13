@@ -22,6 +22,7 @@
 #include "settings.h"
 #include "demo_data.h"
 #include "c6ota.h"
+#include "ble.h"
 #include "sdcard.h"
 #include "svc.h"
 #include "kbd.h"
@@ -179,7 +180,7 @@ static void demo_task(void *a)
         vTaskDelay(pdMS_TO_TICKS(1500));
     }
     s_demo = false;
-    s_pair = (pair_t)settings_get_u8("pair", PAIR_ES_ZH);
+    s_pair = (pair_t)settings_get_u8("pair", PAIR_ES_EN) /* 0.5.0: Spanish-English first */;
     ui_demo_state(false, 0, DEMO_COUNT);
     vTaskDelete(NULL);
 }
@@ -215,6 +216,10 @@ static void console_task(void *a)
             ESP_LOGI(TAG, "picker (console): %s", slot < 0 ? "auto" : line + 5);
             net_join(slot);
         }
+        else if (!strcmp(line, "ble")) ESP_LOGI(TAG, "ble: %s%s%s, last scan %d", ble_ready() ? "ready " : "off", ble_addr(), ble_scanning() ? ", scanning" : "", ble_seen());
+        else if (!strncmp(line, "ble scan", 8)) ble_scan(atoi(line + 8));          // ble scan [seconds]: passive scan, result in the log
+        else if (!strncmp(line, "evroom ", 7)) { void event_n1_room(char); event_n1_room(line[7] & ~0x20); }   // evroom <A-H>: OnStage N1 plan
+        else if (!strncmp(line, "evtab ", 6)) { void event_show_tab(int); event_show_tab(atoi(line + 6)); }   // evtab <0..6>: OnStage tab
         else if (!strncmp(line, "key ", 4)) {           // inject a keyboard key: key a | key esc | key enter
             const char *k = line + 4; int sp = !strcmp(k, "esc") ? KBD_ESC : !strcmp(k, "enter") ? KBD_ENTER : 0;
             ESP_LOGI(TAG, "key '%s'", k);
@@ -368,7 +373,10 @@ void app_main(void)
     settings_init();
     papp_restart_guard();                      // a CPU-only reset leaves Wi-Fi dead on this board: see restart.h
     papp_tz_apply();                           // Ajustes: México (CST6) / China (CST-8), NVS "tz"
-    s_pair = (pair_t)settings_get_u8("pair", PAIR_ES_ZH);
+    if (!settings_get_u8("v5pair", 0)) {          // once, on the first 0.5.0 boot: Spanish-English becomes the pair (Chinese stays selectable)
+        settings_set_u8("pair", PAIR_ES_EN); settings_set_u8("v5pair", 1);
+    }
+    s_pair = (pair_t)settings_get_u8("pair", PAIR_ES_EN) /* 0.5.0: Spanish-English first */;
     if (s_pair >= PAIR_COUNT) s_pair = PAIR_ES_ZH;
     papp_http_init();
     g_status.have_token = papp_have_token();
@@ -398,7 +406,7 @@ void app_main(void)
     net_start();
     svc_start();
     remotes_start();                           // StickS3 / Dial over UDP 47800 (protocol v1, T5-R)
-    kbd_start();
+    if (settings_get_u8("kbd", 0)) kbd_start();   // 0.5.0: touch only. The Tab5 Keyboard driver starts only with NVS kbd=1; console `key` still works
     sd_mount();                       // after the C6 (slot 1) so both slots share one initialised host
     xTaskCreate(console_task, "console", 6144, NULL, 2, NULL);
     xTaskCreate(uiwd_task, "uiwd", 3072, NULL, 6, NULL);

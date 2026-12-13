@@ -22,6 +22,9 @@
 #include "audio.h"
 #include "camera.h"
 #include "notes.h"
+#include "ble.h"
+#include "brand.h"
+#include <time.h>
 
 static const char *TAG = "home";
 static lv_obj_t *s_home, *h_wifi, *h_batt, *h_ep, *h_sd;
@@ -31,7 +34,7 @@ static lv_font_t *f64;
 static void go_home(lv_event_t *e) { home_show(); }
 
 lv_obj_t *home_screen(void) { return s_home; }
-void home_show(void) { cam_stop(); conv_leave(); subs_leave(); line_leave(); audio_note_stop(); lv_screen_load_anim(s_home, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, false); }
+void home_show(void) { cam_stop(); conv_leave(); subs_leave(); line_leave(); event_leave(); audio_note_stop(); lv_screen_load_anim(s_home, LV_SCREEN_LOAD_ANIM_FADE_IN, 200, 0, false); }
 
 lv_obj_t *pill(lv_obj_t *p, const char *txt, uint32_t bg, const lv_font_t *f)
 {
@@ -703,25 +706,28 @@ static void open_soon(int i)
     open_scr(SOON[i].scr);
 }
 
-// ---------- home ----------
-typedef enum { A_TRANSLATE, A_TYPE, A_PHRASE, A_PLACES, A_CONV, A_SETTINGS, A_CAM, A_NOTES, A_DIALOG, A_SUBS, A_LINE, A_REMOTES, A_SOON0 } app_id_t;
-typedef struct { const char *icon, *name, *sub; uint32_t col; int id; } tile_t;
+// ---------- home (0.5.1: brand bar on every new screen, 4 x 2 grid, KaizenLab folder) ----------
+// Design: artifact "PAPP OS home page redesign", boards Home / Traductor / KaizenLab / Línea / Controles (Erick,
+// 2026-12-12). Home has five tiles and three free slots; Subtítulos, Diálogo and Cámara left the home page (Cámara
+// is opened from Traductor). The brand bar, the footer and the back+title row are shared with kaizen.c and ui.c.
+typedef enum { A_TRANSLATE, A_TYPE, A_PHRASE, A_PLACES, A_CONV, A_SETTINGS, A_CAM, A_NOTES, A_DIALOG, A_SUBS, A_LINE, A_REMOTES, A_EVENT, A_TRAVEL, A_KAIZEN, A_CONTROLS, A_SOON0 } app_id_t;
+typedef struct { const char *icon, *name, *sub; uint32_t col; int id; } tile_t;   // icon NULL = microphone, "" = folder
 static const tile_t TILES[] = {
-    { LV_SYMBOL_AUDIO,     "Traductor",   "按住说话 · hold to talk",  C_TEAL,   A_TRANSLATE },
-    { LV_SYMBOL_KEYBOARD,  "Escribe",     "打字翻译 · type",          C_BLUE,   A_TYPE },
-    { LV_SYMBOL_LIST,      "Frases",      "常用语 · phrasebook",      C_AMBER,  A_PHRASE },
-    { LV_SYMBOL_GPS,       "Llévame a",   "请带我去 · take me to",    C_PINK,   A_PLACES },
-    { LV_SYMBOL_SHUFFLE,   "Convertir",   "换算 · ¥ $ km °C",        C_GREEN,  A_CONV },
-    { LV_SYMBOL_IMAGE,     "Cámara",      "拍照翻译 · point",          C_VIOLET, A_CAM },
-    { LV_SYMBOL_EDIT,      "Notas",       "语音笔记 · voice notes",   C_VIOLET, A_NOTES },
-    { LV_SYMBOL_LOOP,      "Diálogo",     "对话 · hands-free",        C_TEAL,   A_DIALOG },
-    { LV_SYMBOL_EYE_OPEN,  "Subtítulos",  "实时字幕 · captions",       C_TEAL,   A_SUBS },
-    { LV_SYMBOL_BLUETOOTH, "Controles",   "Dial · StickS3",          C_BLUE,   A_REMOTES },
-    { LV_SYMBOL_CHARGE,    "Línea",       "产线 · OEE / Andon",       C_AMBER,  A_LINE },
-    { LV_SYMBOL_HOME,      "Casa",        "Home Assistant",          C_GREEN,  A_SOON0 + 6 },
-    { LV_SYMBOL_SETTINGS,  "Ajustes",     "设置 · settings",          C_DIM,    A_SETTINGS },
+    { NULL,             "Traductor", "Voice, text and camera", C_TEAL,   A_TRANSLATE },
+    { LV_SYMBOL_HOME,   "OnStage",   "Event guide",            C_PINK,   A_EVENT },
+    { LV_SYMBOL_FILE,   "Notas",     "Voice notes",            C_VIOLET, A_NOTES },
+    { "",               "KaizenLab", "Línea and Controles",    0x243041, A_KAIZEN },
+    { LV_SYMBOL_GPS,    "Viaje",     "Phrases, places, money", C_GREEN,  A_TRAVEL },
 };
 #define TILE_N (int)(sizeof TILES / sizeof TILES[0])
+static const tile_t TRAVEL[] = {
+    { LV_SYMBOL_LIST,     "Frases",    "Phrasebook",        C_AMBER, A_PHRASE },
+    { LV_SYMBOL_GPS,      "Llévame a", "Show an address",   C_PINK,  A_PLACES },
+    { LV_SYMBOL_SHUFFLE,  "Convertir", "Money and units",   C_GREEN, A_CONV },
+    { LV_SYMBOL_KEYBOARD, "Escribe",   "Type to translate", C_BLUE,  A_TYPE },
+};
+static lv_obj_t *s_travel;
+static void build_travel(void);
 
 static void open_app(int id)
 {
@@ -739,30 +745,248 @@ static void open_app(int id)
     case A_NOTES:     notes_app_open(); break;
     case A_DIALOG:    conv_app_open(); break;
     case A_SUBS:      subs_app_open(); break;
-    case A_LINE:      line_app_open(); break;
+    case A_LINE:      kpi_app_open(); break;            // 0.5.1: Línea = the nine KaizenLab KPIs (the OEE board of line.c is not on a tile)
+    case A_EVENT:     event_app_open(); break;
+    case A_TRAVEL:    if (!s_travel) build_travel(); open_scr(s_travel); break;
+    case A_KAIZEN:    kaizen_folder_open(); break;
+    case A_CONTROLS:  controls_app_open(); break;
     case A_REMOTES:   if (!s_rem) build_remotes(); open_scr(s_rem); rem_tick(NULL); break;
     case A_SETTINGS:  if (!s_set) build_settings(); open_scr(s_set); net_request_scan(); set_refresh(NULL); break;
     default:          open_soon(id - A_SOON0); break;
     }
 }
+void home_open_type(void) { open_app(A_TYPE); }
 static void on_tile(lv_event_t *e) { open_app((int)(intptr_t)lv_event_get_user_data(e)); }
 
-static void home_tick(lv_timer_t *t)
+// Microphone drawn from four shapes (the built-in symbol font has none). pct: 100 = the 180 px button on Traductor.
+void ui_mic(lv_obj_t *p, int pct, uint32_t col)
 {
-    if (lv_screen_active() != s_home) return;
-    char b[96];
-    if (g_status.wifi_up) snprintf(b, sizeof b, LV_SYMBOL_WIFI " %s %d", g_status.ssid, g_status.rssi);
-    else snprintf(b, sizeof b, LV_SYMBOL_WIFI " —");
-    lv_label_set_text(h_wifi, b);
-    if (g_status.endpoint >= 0) snprintf(b, sizeof b, LV_SYMBOL_OK " %s", papp_endpoint_name(g_status.endpoint));
-    else snprintf(b, sizeof b, LV_SYMBOL_CLOSE " offline");
-    lv_label_set_text(h_ep, b);
-    lv_obj_set_style_text_color(h_ep, lv_color_hex(g_status.endpoint >= 0 ? C_GREEN : C_RED), 0);
-    lv_label_set_text(h_sd, sd_ok() ? LV_SYMBOL_SD_CARD " SD" : LV_SYMBOL_SD_CARD " —");
-    int pct = battery_percent(g_status.batt_v);
-    if (pct < 0) snprintf(b, sizeof b, LV_SYMBOL_USB);
-    else snprintf(b, sizeof b, LV_SYMBOL_BATTERY_FULL " %d%%%s", pct, g_status.batt_a > 0.05f ? " " LV_SYMBOL_CHARGE : "");
-    lv_label_set_text(h_batt, b);
+    #define S(v) ((v) * pct / 100)
+    lv_obj_t *cap = lv_obj_create(p); plain(cap, col);
+    lv_obj_set_size(cap, S(36), S(64)); lv_obj_set_style_radius(cap, S(18), 0); lv_obj_align(cap, LV_ALIGN_CENTER, 0, -S(22));
+    lv_obj_t *yoke = lv_obj_create(p); lv_obj_remove_style_all(yoke);
+    lv_obj_set_size(yoke, S(64), S(52)); lv_obj_set_style_radius(yoke, S(32), 0);
+    lv_obj_set_style_border_width(yoke, S(7) < 3 ? 3 : S(7), 0); lv_obj_set_style_border_color(yoke, lv_color_hex(col), 0);
+    lv_obj_set_style_border_side(yoke, LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_RIGHT, 0);
+    lv_obj_align(yoke, LV_ALIGN_CENTER, 0, -S(4));
+    lv_obj_t *stem = lv_obj_create(p); plain(stem, col);
+    lv_obj_set_size(stem, S(7) < 3 ? 3 : S(7), S(22)); lv_obj_align(stem, LV_ALIGN_CENTER, 0, S(31));
+    lv_obj_t *foot = lv_obj_create(p); plain(foot, col);
+    lv_obj_set_size(foot, S(44), S(7) < 3 ? 3 : S(7)); lv_obj_set_style_radius(foot, 2, 0); lv_obj_align(foot, LV_ALIGN_CENTER, 0, S(44));
+    lv_obj_t *parts[] = { cap, yoke, stem, foot };
+    for (int i = 0; i < 4; i++) lv_obj_remove_flag(parts[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    #undef S
+}
+
+// One app tile: coloured icon square on top, name and one line under it.
+lv_obj_t *ui_tile(lv_obj_t *p, const char *icon, const char *name, const char *sub, uint32_t col, int w, int h)
+{
+    lv_obj_t *t = lv_obj_create(p);
+    plain(t, C_PANEL);
+    lv_obj_set_size(t, w, h);
+    lv_obj_set_style_radius(t, 22, 0);
+    lv_obj_set_style_pad_all(t, 20, 0);
+    lv_obj_set_style_bg_color(t, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(t, 4, 0);
+    lv_obj_t *ic = lv_obj_create(t);
+    plain(ic, col);
+    lv_obj_set_size(ic, 76, 76);
+    lv_obj_set_style_radius(ic, 22, 0);
+    lv_obj_remove_flag(ic, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    if (!icon) ui_mic(ic, 42, C_BG);
+    else if (!icon[0]) {                                   // folder: two small app squares
+        static const uint32_t FC[2] = { C_AMBER, C_BLUE };
+        static const char *const FS[2] = { LV_SYMBOL_CHARGE, LV_SYMBOL_REFRESH };
+        for (int i = 0; i < 2; i++) {
+            lv_obj_t *m = lv_obj_create(ic); plain(m, FC[i]);
+            lv_obj_set_size(m, 28, 28); lv_obj_set_style_radius(m, 8, 0); lv_obj_set_pos(m, 8 + i * 33, 8);
+            lv_obj_remove_flag(m, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *ml = label(m, &lv_font_montserrat_14, C_BG, FS[i]); lv_obj_center(ml);
+        }
+    } else { lv_obj_t *il = label(ic, &lv_font_montserrat_40, C_BG, icon); lv_obj_center(il); }
+    lv_obj_t *gap = lv_obj_create(t); lv_obj_remove_style_all(gap); lv_obj_set_flex_grow(gap, 1);
+    lv_obj_t *n = label(t, f30, C_TEXT, name);
+    lv_obj_set_width(n, LV_PCT(100));
+    lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
+    lv_obj_t *s = label(t, f18, C_DIM, sub);
+    lv_obj_set_width(s, LV_PCT(100));
+    lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
+    return t;
+}
+static lv_obj_t *mk_tile(lv_obj_t *p, const tile_t *d, int w, int h)
+{
+    lv_obj_t *t = ui_tile(p, d->icon, d->name, d->sub, d->col, w, h);
+    lv_obj_add_event_cb(t, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)d->id);
+    return t;
+}
+
+static void build_travel(void)
+{
+    lv_obj_t *body = app_frame(&s_travel, "Viaje", C_GREEN);
+    lv_obj_set_style_pad_all(body, 20, 0);
+    lv_obj_set_style_pad_column(body, 18, 0);
+    lv_obj_set_flex_flow(body, LV_FLEX_FLOW_ROW);
+    lv_obj_remove_flag(body, LV_OBJ_FLAG_SCROLLABLE);
+    const int n = (int)(sizeof TRAVEL / sizeof TRAVEL[0]), w = (1280 - 40 - (n - 1) * 18) / n;
+    for (int i = 0; i < n; i++) mk_tile(body, &TRAVEL[i], w, 300);
+}
+
+// A status chip: rounded panel, one label. Returns the label.
+lv_obj_t *ui_chip(lv_obj_t *p, const char *txt)
+{
+    lv_obj_t *c = lv_obj_create(p);
+    plain(c, C_PANEL);
+    lv_obj_set_size(c, LV_SIZE_CONTENT, 40);
+    lv_obj_set_style_pad_hor(c, 14, 0);
+    lv_obj_set_style_radius(c, 20, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *l = label(c, f18, C_TEXT, txt);
+    lv_obj_center(l);
+    return l;
+}
+
+// ---- brand bar: one per screen that carries it; a 1 s timer refreshes the bar of the active screen ----
+typedef struct { lv_obj_t *scr, *clock, *wifi, *ep, *bt, *sd, *batt; } bar_t;
+#define BAR_MAX 8
+static bar_t s_bar[BAR_MAX];
+static int s_bars;
+static lv_obj_t *h_pair_dummy;
+static void on_gear(lv_event_t *e) { open_app(A_SETTINGS); }
+static void bar_tick(lv_timer_t *t)
+{
+    lv_obj_t *act = lv_screen_active();
+    for (int i = 0; i < s_bars; i++) {
+        bar_t *b = &s_bar[i];
+        if (b->scr != act) continue;
+        char s[96];
+        time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm);
+        if (tm.tm_year + 1900 >= 2025) snprintf(s, sizeof s, "%02d:%02d", tm.tm_hour, tm.tm_min); else s[0] = 0;
+        lv_label_set_text(b->clock, s);
+        if (g_status.wifi_up) snprintf(s, sizeof s, LV_SYMBOL_WIFI " %.14s", g_status.ssid);
+        else snprintf(s, sizeof s, LV_SYMBOL_WIFI " —");
+        lv_label_set_text(b->wifi, s);
+        lv_obj_set_style_text_color(b->wifi, lv_color_hex(g_status.wifi_up ? C_TEXT : C_DIM), 0);
+        lv_label_set_text(b->ep, g_status.endpoint >= 0 ? LV_SYMBOL_OK " En línea" : LV_SYMBOL_CLOSE " Sin conexión");
+        lv_obj_set_style_text_color(b->ep, lv_color_hex(g_status.endpoint >= 0 ? 0x4ADE80 : 0xF87171), 0);
+        lv_obj_set_style_text_color(b->bt, lv_color_hex(ble_ready() ? C_TEXT : C_DIM), 0);
+        if (sd_ok()) lv_obj_add_flag(lv_obj_get_parent(b->sd), LV_OBJ_FLAG_HIDDEN);       // the SD chip only shows a problem
+        else lv_obj_remove_flag(lv_obj_get_parent(b->sd), LV_OBJ_FLAG_HIDDEN);
+        int pct = battery_percent(g_status.batt_v);
+        if (pct < 0) snprintf(s, sizeof s, LV_SYMBOL_USB);
+        else snprintf(s, sizeof s, LV_SYMBOL_BATTERY_FULL " %d%%%s", pct, g_status.batt_a > 0.05f ? " " LV_SYMBOL_CHARGE : "");
+        lv_label_set_text(b->batt, s);
+    }
+}
+
+void ui_brand_bar(lv_obj_t *scr)                 // 84 px bar + 3 px line in the logo's colours
+{
+    lv_obj_t *top = lv_obj_create(scr);
+    plain(top, C_BG);
+    lv_obj_set_size(top, 1280, 84);
+    lv_obj_set_pos(top, 0, 0);
+    lv_obj_set_style_pad_hor(top, 24, 0);
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(top, 14, 0);
+    lv_obj_remove_flag(top, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *mark = lv_image_create(top); lv_image_set_src(mark, &brand_mark);
+    lv_obj_add_flag(mark, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(mark, on_logo_long, LV_EVENT_LONG_PRESSED, NULL);                 // long press: rotate 180°
+    lv_obj_t *word = lv_image_create(top); lv_image_set_src(word, &brand_wordmark);
+    lv_obj_t *div = lv_obj_create(top); plain(div, C_LINE); lv_obj_set_size(div, 2, 40);
+    lv_obj_t *logo = label(top, f30, C_TEXT, "PAPP");
+    lv_obj_set_style_text_letter_space(logo, 6, 0);
+    label(top, f18, C_DIM, "OS");
+    lv_obj_t *sp = lv_obj_create(top); lv_obj_remove_style_all(sp); lv_obj_set_flex_grow(sp, 1);
+    bar_t b = { .scr = scr };
+    b.clock = label(top, f30, C_TEXT, "");
+    b.wifi = ui_chip(top, LV_SYMBOL_WIFI);
+    b.ep = ui_chip(top, "…");
+    b.bt = ui_chip(top, LV_SYMBOL_BLUETOOTH " Bluetooth");
+    b.sd = ui_chip(top, LV_SYMBOL_SD_CARD " sin SD");
+    lv_obj_set_style_text_color(b.sd, lv_color_hex(0xF87171), 0);
+    b.batt = ui_chip(top, "");
+    lv_obj_t *gear = lv_obj_create(top);
+    plain(gear, C_PANEL);
+    lv_obj_set_size(gear, 56, 56);
+    lv_obj_set_style_radius(gear, 16, 0);
+    lv_obj_set_style_bg_color(gear, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(gear, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(gear, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *gl = label(gear, &lv_font_montserrat_28, C_TEXT, LV_SYMBOL_SETTINGS); lv_obj_center(gl);
+    lv_obj_add_event_cb(gear, on_gear, LV_EVENT_CLICKED, NULL);
+    static const uint32_t G[3] = { 0xF19D3A, 0x765599, 0x323B7D };       // two halves: two gradient stops per object
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *g = lv_obj_create(scr);
+        plain(g, G[i]);
+        lv_obj_set_size(g, 640, 3);
+        lv_obj_set_pos(g, i * 640, 84);
+        lv_obj_set_style_bg_grad_color(g, lv_color_hex(G[i + 1]), 0);
+        lv_obj_set_style_bg_grad_dir(g, LV_GRAD_DIR_HOR, 0);
+    }
+    if (s_bars < BAR_MAX) s_bar[s_bars++] = b;
+    if (s_bars == 1) lv_timer_create(bar_tick, 1000, NULL);
+}
+
+void ui_brand_footer(lv_obj_t *scr)
+{
+    lv_obj_t *ft = lv_obj_create(scr);
+    lv_obj_remove_style_all(ft);
+    lv_obj_set_size(ft, 1280, 46);
+    lv_obj_set_pos(ft, 0, 720 - 46);
+    lv_obj_set_style_pad_hor(ft, 26, 0);
+    lv_obj_set_style_pad_bottom(ft, 8, 0);
+    lv_obj_set_flex_flow(ft, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(ft, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(ft, 6, 0);
+    lv_obj_remove_flag(ft, LV_OBJ_FLAG_SCROLLABLE);
+    label(ft, f18, C_DIM, "Diseñado y construido por");
+    label(ft, f18, C_TEXT, "Zenilify Consulting");
+    label(ft, f18, C_DIM, "· hardware y software integrados");
+    lv_obj_t *fs = lv_obj_create(ft); lv_obj_remove_style_all(fs); lv_obj_set_flex_grow(fs, 1);
+    label(ft, f18, C_DIM, "PAPP OS " PAPP_VERSION " · M5Stack Tab5");
+}
+
+static void on_back_home(lv_event_t *e) { home_show(); }
+lv_obj_t *ui_back_btn(lv_obj_t *p, lv_event_cb_t cb)          // 52 px square "<"; cb NULL = go home
+{
+    lv_obj_t *b = lv_obj_create(p);
+    plain(b, C_PANEL);
+    lv_obj_set_size(b, 52, 52);
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(C_LINE), LV_STATE_PRESSED);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *l = label(b, &lv_font_montserrat_28, C_TEXT, LV_SYMBOL_LEFT); lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb ? cb : on_back_home, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+// Screen with the brand bar, a back button + title row (y 107..159) and the footer. Returns the title row (flex row;
+// add chips after a grow spacer). The body area is x 20..1260, y 175..662.
+lv_obj_t *ui_brand_frame(lv_obj_t **scr_out, const char *title, lv_event_cb_t back)
+{
+    lv_obj_t *s = lv_obj_create(NULL);
+    plain(s, C_BG);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+    ui_brand_bar(s);
+    lv_obj_t *row = lv_obj_create(s);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_size(row, 1240, 52);
+    lv_obj_set_pos(row, 20, 107);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, 14, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    ui_back_btn(row, back);
+    label(row, f40, C_TEXT, title);
+    lv_obj_t *sp = lv_obj_create(row); lv_obj_remove_style_all(sp); lv_obj_set_flex_grow(sp, 1);
+    ui_brand_footer(s);
+    *scr_out = s;
+    return row;
 }
 
 void home_init(void)
@@ -771,68 +995,27 @@ void home_init(void)
     s_home = lv_obj_create(NULL);
     plain(s_home, C_BG);
     lv_obj_remove_flag(s_home, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *top = lv_obj_create(s_home);
-    plain(top, C_BG);
-    lv_obj_set_size(top, LV_PCT(100), 72);
-    lv_obj_set_style_pad_hor(top, 24, 0);
-    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(top, 22, 0);
-    lv_obj_remove_flag(top, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *logo = label(top, f40, C_TEXT, "PAPP");
-    lv_obj_set_style_text_letter_space(logo, 8, 0);
-    label(top, f24, C_DIM, "OS · M5Stack Tab5");
-    lv_obj_t *sp = lv_obj_create(top); lv_obj_remove_style_all(sp); lv_obj_set_flex_grow(sp, 1);
-    h_ep = label(top, f18, C_DIM, "…");
-    h_wifi = label(top, f18, C_TEXT, LV_SYMBOL_WIFI);
-    h_sd = label(top, f18, C_TEXT, LV_SYMBOL_SD_CARD);
-    h_batt = label(top, f18, C_TEXT, "");
+    ui_brand_bar(s_home);
+    (void)h_pair_dummy; (void)h_wifi; (void)h_ep; (void)h_sd; (void)h_batt;
 
-    lv_obj_t *grid = lv_obj_create(s_home);
-    plain(grid, C_BG);
-    lv_obj_set_size(grid, 1280, 720 - 72);
-    lv_obj_align(grid, LV_ALIGN_TOP_LEFT, 0, 72);
-    lv_obj_set_style_pad_all(grid, 20, 0);
-    lv_obj_set_style_pad_row(grid, 18, 0);
-    lv_obj_set_style_pad_column(grid, 18, 0);
-    lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_scroll_dir(grid, LV_DIR_VER);
-    const int w = (1280 - 40 - 6 * 18) / 7, h = (720 - 72 - 40 - 18) / 2;   // 7 × 2 grid
-    for (int i = 0; i < TILE_N; i++) {
-        lv_obj_t *t = lv_obj_create(grid);
-        plain(t, C_PANEL);
-        lv_obj_set_size(t, w, h);
-        lv_obj_set_style_radius(t, 22, 0);
-        lv_obj_set_style_pad_all(t, 16, 0);
-        lv_obj_set_style_bg_color(t, lv_color_hex(C_LINE), LV_STATE_PRESSED);
-        lv_obj_set_style_transform_scale(t, 240, LV_STATE_PRESSED);
-        lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE);
-        // flex column: icon / spacer / name / sub — nothing absolute, so wrapped text can't overlap
-        lv_obj_set_flex_flow(t, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(t, 4, 0);
-        lv_obj_t *ic = lv_obj_create(t);
-        plain(ic, TILES[i].col);
-        lv_obj_set_size(ic, 84, 84);
-        lv_obj_set_style_radius(ic, 24, 0);
-        lv_obj_remove_flag(ic, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_t *il = label(ic, &lv_font_montserrat_40, 0x0B0F14, TILES[i].icon);
-        lv_obj_center(il);
-        lv_obj_t *gap = lv_obj_create(t); lv_obj_remove_style_all(gap); lv_obj_set_flex_grow(gap, 1);
-        lv_obj_t *n = label(t, f24, C_TEXT, TILES[i].name);
-        lv_obj_set_size(n, LV_PCT(100), lv_font_get_line_height(f24));
-        lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
-        lv_obj_t *s = label(t, f18, C_DIM, TILES[i].sub);
-        lv_obj_set_width(s, LV_PCT(100));
-        lv_label_set_long_mode(s, LV_LABEL_LONG_WRAP);
-        if (TILES[i].id >= A_SOON0) {
-            lv_obj_t *bd = label(t, f18, C_DIM, "next");
-            lv_obj_add_flag(bd, LV_OBJ_FLAG_IGNORE_LAYOUT);
-            lv_obj_align(bd, LV_ALIGN_TOP_RIGHT, 0, 0);
-        }
-        lv_obj_add_event_cb(t, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)TILES[i].id);
+    // --- 4 x 2: five apps, three free slots ---
+    const int MY = 87 + 20, MH = 720 - 87 - 46 - 20 - 12;            // below the line, above the footer
+    const int tw = (1240 - 3 * 16) / 4, th = (MH - 16) / 2;
+    for (int i = 0; i < 8; i++) {
+        int x = 20 + (i % 4) * (tw + 16), y = MY + (i / 4) * (th + 16);
+        if (i < TILE_N) { lv_obj_set_pos(mk_tile(s_home, &TILES[i], tw, th), x, y); continue; }
+        lv_obj_t *e = lv_obj_create(s_home);
+        lv_obj_remove_style_all(e);
+        lv_obj_set_size(e, tw, th); lv_obj_set_pos(e, x, y);
+        lv_obj_set_style_radius(e, 22, 0);
+        lv_obj_set_style_border_width(e, 2, 0);
+        lv_obj_set_style_border_color(e, lv_color_hex(C_LINE), 0);
+        lv_obj_remove_flag(e, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *pl = label(e, &lv_font_montserrat_28, C_DIM, LV_SYMBOL_PLUS); lv_obj_align(pl, LV_ALIGN_CENTER, 0, -18);
+        lv_obj_t *el = label(e, f18, C_DIM, "Espacio libre"); lv_obj_align(el, LV_ALIGN_CENTER, 0, 22);
     }
-    lv_timer_create(home_tick, 1000, NULL);
+    ui_brand_footer(s_home);
+    bar_tick(NULL);
 }
 
 // ---------- physical keyboard (Keyboard for Tab5, kbd.c) — display lock held ----------
@@ -866,7 +1049,7 @@ void home_kbd(const char *text, int sp)
     if (cam_key(ent) || notes_key(ent, text) || conv_key(ent) || subs_key(ent, text)) { if (sp == KBD_ESC) home_show(); return; }
     if (a == s_home && text) {          // shortcuts: t e f l c a p
         static const struct { char k; int id; } K[] = { {'t', A_TRANSLATE}, {'e', A_TYPE}, {'f', A_PHRASE},
-                                                        {'l', A_PLACES}, {'c', A_CONV}, {'a', A_SETTINGS}, {'p', A_CAM}, {'n', A_NOTES}, {'d', A_DIALOG}, {'s', A_SUBS}, {'o', A_LINE}, {'r', A_REMOTES} };
+                                                        {'l', A_PLACES}, {'c', A_CONV}, {'a', A_SETTINGS}, {'p', A_CAM}, {'n', A_NOTES}, {'d', A_DIALOG}, {'s', A_SUBS}, {'o', A_LINE}, {'r', A_REMOTES}, {'v', A_EVENT}, {'j', A_TRAVEL}, {'k', A_KAIZEN}, {'x', A_CONTROLS} };
         for (int i = 0; i < (int)(sizeof K / sizeof K[0]); i++)
             if (text[0] == K[i].k) open_app(K[i].id);
         return;

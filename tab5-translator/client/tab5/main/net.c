@@ -3,6 +3,8 @@
 #include "papp_http.h"
 #include "settings.h"
 #include "c6ota.h"
+#include "ble.h"
+#include "esp_hosted.h"
 #include "mdns.h"
 #include "esp_netif_sntp.h"
 #include "camera.h"
@@ -328,6 +330,9 @@ void net_start(void)
     bsp_feature_enable(BSP_FEATURE_WIFI, true);
     vTaskDelay(pdMS_TO_TICKS(200));
     ESP_LOGI(TAG, "C6 power-cycled");
+    // esp_hosted 3.x: started here, after the power cycle (sdkconfig: not from a constructor before app_main)
+    int hi = esp_hosted_init(), hc = hi ? -1 : esp_hosted_connect_to_slave();
+    ESP_LOGI(TAG, "esp_hosted init %d, link to the C6 %d", hi, hc);
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     s_netif = esp_netif_create_default_wifi_sta();
@@ -347,5 +352,6 @@ void net_start(void)
     // scanned crashed in rpc_wifi_scan_get_ap_records (memcpy from NULL, 11-08). The UI reads this cached copy.
     uint32_t v[3];
     if (c6_version(&v[0], &v[1], &v[2])) { memcpy((void *)g_status.c6v, v, sizeof v); g_status.c6v_ok = true; }
+    ble_start();                               // Bluetooth LE host over the same link (ble.c); harmless if the C6 has no controller
     xTaskCreatePinnedToCore(net_task, "net", 8192, NULL, 4, NULL, 0);
 }

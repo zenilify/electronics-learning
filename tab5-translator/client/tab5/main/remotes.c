@@ -395,6 +395,18 @@ int remotes_list(char *out, size_t n)                          // "stick-353c St
     return c;
 }
 
+bool remotes_status(const char *kind, bool *online, int *batt, int *age_s)
+{
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < MAXDEV; i++) {
+        if (!s_dev[i].dev[0] || strncmp(s_dev[i].dev, kind, strlen(kind))) continue;
+        int age = (int)((now - s_dev[i].seen) / 1000000);
+        *online = age < 12; *batt = s_dev[i].batt; *age_s = age;
+        return true;
+    }
+    return false;
+}
+
 void remotes_start(void)
 {
     nvs_handle_t h;

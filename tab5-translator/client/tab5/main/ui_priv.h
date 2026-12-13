@@ -31,3 +31,16 @@ lv_obj_t *pill(lv_obj_t *p, const char *txt, uint32_t bg, const lv_font_t *f);
 lv_obj_t *app_frame(lv_obj_t **scr_out, const char *title, uint32_t accent);   // returns the body
 void open_scr(lv_obj_t *s);
 void show_card(const char *zh, const char *py, const char *sub, const char *addr);
+
+// ---- 0.5.1 shared pieces (home.c) and the KaizenLab apps (kaizen.c) ----
+void ui_brand_bar(lv_obj_t *scr);
+void ui_brand_footer(lv_obj_t *scr);
+lv_obj_t *ui_brand_frame(lv_obj_t **scr_out, const char *title, lv_event_cb_t back);   // returns the title row
+lv_obj_t *ui_back_btn(lv_obj_t *p, lv_event_cb_t cb);
+lv_obj_t *ui_chip(lv_obj_t *p, const char *txt);
+lv_obj_t *ui_tile(lv_obj_t *p, const char *icon, const char *name, const char *sub, uint32_t col, int w, int h);
+void ui_mic(lv_obj_t *p, int pct, uint32_t col);
+void home_open_type(void);
+void kaizen_folder_open(void);
+void kpi_app_open(void);
+void controls_app_open(void);

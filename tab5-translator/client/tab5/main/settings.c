@@ -51,3 +51,5 @@ void settings_set_u8(const char *key, uint8_t v)
     nvs_handle_t h;
     if (nvs_open("papp", NVS_READWRITE, &h) == ESP_OK) { nvs_set_u8(h, key, v); nvs_commit(h); nvs_close(h); }
 }
+
+bool settings_get_str(const char *key, char *buf, size_t len) { buf[0] = 0; return get_str(key, buf, len); }

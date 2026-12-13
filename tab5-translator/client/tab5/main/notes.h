@@ -19,3 +19,8 @@ bool subs_key(int enter, const char *text);    // display lock held: Enter = sta
 void line_app_open(void);
 void line_leave(void);
 void subs_inject(const uint8_t *wav, size_t len);   // console test: a WAV paced in 1 s chunks
+
+
+// Evento (DevFest event guide, Los Devins hackathon) - event.c
+void event_app_open(void);
+void event_leave(void);
