@@ -619,6 +619,57 @@ async def line_report(out: str = "es") -> dict:
     return await _line_call(LINE.report, out)
 
 
+# ---- KaizenLab KPIs for the Tab5 "Línea" screen (lane PAPP5 KaizenLab UI, 2026-12-12) --------------------------
+# The public board kaizen-lab.io/kpi/ loads /api/metrics (live feed) and /data/3d-savings.json (assets/app.js,
+# kpi.js). This route fetches the same two files, keeps the last good answer, and returns the nine numbers flat so
+# the Tab5 needs no JSON tree walk. Cached 10 min; when the site cannot be reached the last answer comes back with
+# "stale": true. Nothing is invented: a number the feed does not carry is null.
+LAB_FEED = os.environ.get("LAB_KPI_URL", "https://kaizen-lab.io/api/metrics")
+LAB_3D = os.environ.get("LAB_3D_URL", "https://kaizen-lab.io/data/3d-savings.json")
+_LAB: dict = {"t": 0.0, "data": None}
+
+
+def _lab_fetch() -> dict:
+    m = requests.get(LAB_FEED, timeout=8, headers={"Accept": "application/json"}).json()
+    k = m["kpis"]
+    try:
+        fixes = requests.get(LAB_3D, timeout=8, headers={"Accept": "application/json"}).json().get("count")
+    except Exception:  # noqa: BLE001 - the count is one of nine; the other eight still show
+        fixes = None
+    ideas = k.get("ideas", {})
+    months = ideas.get("monthly") or []
+    per_month = round(ideas["total"] / len(months), 1) if months and isinstance(ideas.get("total"), (int, float)) else None
+    by_month = (k.get("copq", {}).get("by_month") or [])
+    return {
+        "updated_at": m.get("updated_at"), "source": "kaizen-lab.io/api/metrics",
+        "uptime_pct": k.get("uptime", {}).get("value_pct"),            # 30-day %
+        "backup_streak_days": k.get("backups", {}).get("streak_days"),
+        "renders_per_day": k.get("renders", {}).get("avg_per_day"),    # mean of the last 7 days
+        "pdca_total": k.get("pdca", {}).get("total"),
+        "ideas_per_month": per_month,                                  # ideas raised / months in the ledger
+        "fixes_3d": fixes,                                             # entries in 3d-savings.json, as the site counts
+        "make_h": k.get("make_vs_buy", {}).get("median_make_h"),       # median hours, order to part in hand
+        "rft_pct": k.get("rft", {}).get("rft_pct"),
+        "copq_mxn": by_month[-1].get("mxn") if by_month else k.get("copq", {}).get("copq_mxn"),
+        "copq_month": by_month[-1].get("m") if by_month else None,     # the month that figure belongs to
+    }
+
+
+@app.get("/lab/kpi", dependencies=[Depends(auth)])
+async def lab_kpi() -> dict:
+    now = time.time()
+    if _LAB["data"] is None or now - _LAB["t"] > 600:
+        try:
+            _LAB["data"] = await run_in_threadpool(_lab_fetch)
+            _LAB["t"] = now
+        except Exception as e:  # noqa: BLE001
+            log.warning("lab kpi fetch failed: %s", type(e).__name__)
+            if _LAB["data"] is None:
+                raise HTTPException(503, "kaizen-lab.io feed not reachable and no earlier answer kept") from e
+            return {**_LAB["data"], "stale": True, "fetched_at": int(_LAB["t"])}
+    return {**_LAB["data"], "stale": False, "fetched_at": int(_LAB["t"])}
+
+
 @app.post("/line/reset", dependencies=[Depends(auth)])
 async def line_reset(request: Request) -> dict:
     return await _line_call(LINE.reset, await _json(request))
