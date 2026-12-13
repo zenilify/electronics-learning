@@ -377,7 +377,8 @@ static void lab_task(void *x)
         bool ok = st == 200 && r.tgt_text && strstr(r.tgt_text, "\"ok\":true");
         ESP_LOGI(TAG, "lab %s%s -> HTTP %d %.120s", path, "", st, r.tgt_text ? r.tgt_text : "");
         const char *nm = which == L_SLEEP ? "Dormir cachy" : "Liberar GPU";
-        if (ok) notef(LV_SYMBOL_OK " %s: enviado%s", nm, which == L_SLEEP ? " · despierta a las 06:00" : "");
+        if (st == 200 && r.tgt_text && strstr(r.tgt_text, "\"skipped\":true")) notef(LV_SYMBOL_WARNING " %s: cachy está ocupada y no se durmió", nm);
+        else if (ok) notef(LV_SYMBOL_OK " %s: enviado%s", nm, which == L_SLEEP ? " · despierta a las 06:00" : "");
         else if (st == 503) notef(LV_SYMBOL_WARNING " %s: el servidor no tiene el encabezado de disparo", nm);
         else if (st < 0 && which == L_SLEEP) notef("%s: sin respuesta del servidor (¿ya duerme?)", nm);
         else notef(LV_SYMBOL_WARNING " %s no salió (HTTP %d)", nm, st);

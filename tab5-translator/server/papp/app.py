@@ -777,6 +777,8 @@ async def lab_action(name: str, dry: int = 0) -> dict:
     url, trig = c.get(LAB_ACTIONS[name], ""), c.get("LAB_TRIGGER", "")
     if not url or not trig:
         raise HTTPException(503, "action not configured on this server (address or trigger header missing)")
+    if dry and name != "sleep-cachy":                # only the sleep webhook has a dry-run; never fire the others for a test
+        return {"action": name, "dry": True, "status": 0, "ok": True, "output": "configured; dry-run does not call this webhook"}
     if dry:
         url += ("&" if "?" in url else "?") + "f=--dry-run"
 
@@ -787,7 +789,9 @@ async def lab_action(name: str, dry: int = 0) -> dict:
         except requests.RequestException as e:          # a sleeping cachy cuts its own request: that is success
             return (202, "sent; no answer") if name == "sleep-cachy" and not dry else (502, type(e).__name__)
     status, body = await run_in_threadpool(call)
-    return {"action": name, "dry": bool(dry), "status": status, "ok": status < 300, "output": body}
+    skipped = "SKIPPED" in body                      # fleet-power.sh refuses while cachy is busy or flagged keep-awake
+    return {"action": name, "dry": bool(dry), "status": status, "ok": status < 300 and not skipped, "skipped": skipped,
+            "output": body}
 
 
 
