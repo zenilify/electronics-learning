@@ -218,6 +218,7 @@ static void console_task(void *a)
         }
         else if (!strcmp(line, "ble")) ESP_LOGI(TAG, "ble: %s%s%s, last scan %d", ble_ready() ? "ready " : "off", ble_addr(), ble_scanning() ? ", scanning" : "", ble_seen());
         else if (!strncmp(line, "ble scan", 8)) ble_scan(atoi(line + 8));          // ble scan [seconds]: passive scan, result in the log
+        else if (!strncmp(line, "lab ", 4)) { void kaizen_console(const char *); kaizen_console(line + 4); }   // KaizenLab Controles from the console
         else if (!strncmp(line, "evroom ", 7)) { void event_n1_room(char); event_n1_room(line[7] & ~0x20); }   // evroom <A-H>: OnStage N1 plan
         else if (!strncmp(line, "evtab ", 6)) { void event_show_tab(int); event_show_tab(atoi(line + 6)); }   // evtab <0..6>: OnStage tab
         else if (!strncmp(line, "key ", 4)) {           // inject a keyboard key: key a | key esc | key enter

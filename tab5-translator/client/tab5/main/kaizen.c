@@ -4,14 +4,17 @@
 // Línea reads GET /lab/kpi from the PAPP server (server/papp/app.py), which fetches the two files the public page
 // kaizen-lab.io/kpi/ itself loads and returns the nine numbers flat. Refreshed every 15 minutes; the last answer is
 // kept in NVS ("labkpi") so the board still shows it, marked as such, when the server cannot be reached.
-// Controles: Andon posts to the existing /line/event route. Ideas/PDCA and the Lab actions are drawn but switched
-// off until their destination is decided (D3, D4 of the lane).
+// Controles: Andon posts to the existing /line/event route. Ideas and PDCA cycles are spoken and go to the server's
+// review queue (POST /lab/idea; nothing is published from here). Lab: "Despertar cachy" is called by the Tab5 itself,
+// because the PAPP server sleeps with cachy; its address comes from GET /lab/actions and is kept in NVS ("labwake").
+// "Dormir cachy" and "Liberar GPU" go through the server (POST /lab/action/<name>), which holds the trigger header.
 #include "notes.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
 #include <time.h>
+#include <stdarg.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -21,6 +24,9 @@
 #include "papp.h"
 #include "papp_http.h"
 #include "remotes.h"
+#include "audio.h"
+#include "esp_http_client.h"
+#include "esp_crt_bundle.h"
 
 static const char *TAG = "kaizen";
 #define BODY_Y 175
@@ -246,7 +252,179 @@ static void on_andon(lv_event_t *e)
     lv_label_set_text(c_note, "Enviando…");
     if (xTaskCreatePinnedToCore(andon_task, "andon", 6144, q, 3, NULL, 0) != pdPASS) free(q);
 }
-static void on_pending(lv_event_t *e) { lv_label_set_text(c_note, lv_event_get_user_data(e)); }
+
+static void note(const char *t) { lock(); if (c_note) lv_label_set_text(c_note, t); unlock(); }   // any task
+static void notef(const char *fmt, ...)
+{
+    char b[200]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    note(b);
+}
+
+// ---- Ideas y PDCA: tap, speak, tap -> POST /lab/idea?kind=... (WAV) -> the server's review queue ----
+static const char *const IDEA_KIND[2] = { "idea", "pdca" };
+static const char *const IDEA_NAME[2] = { "Idea", "Ciclo PDCA" };
+static const char *const IDEA_BTN[2] = { LV_SYMBOL_PLUS "  Nueva idea", LV_SYMBOL_LOOP "  Ciclo PDCA" };
+static lv_obj_t *c_idea[2], *c_idea_sub;
+static volatile int s_rec_kind = -1;              // which button is recording, -1 = none
+static int s_pending = -1;
+typedef struct { int kind; uint8_t *wav; size_t len; char *text; } idea_req_t;
+
+static void idea_task(void *x)
+{
+    idea_req_t *q = x;
+    char path[64]; snprintf(path, sizeof path, "/lab/idea?kind=%s", IDEA_KIND[q->kind]);
+    papp_result_t r = {0};
+    if (q->wav) papp_post_bytes(path, "audio/wav", q->wav, q->len, &r);
+    else papp_post_bytes(path, "application/json", (const uint8_t *)q->text, strlen(q->text), &r);
+    const char *j = r.tgt_text;
+    char *txt = j ? json_str(j, "text") : NULL;
+    int id = j ? (int)jnum(j, "id") : 0;
+    ESP_LOGI(TAG, "lab idea kind=%s -> HTTP %d id=%d pending=%d text='%.80s'", IDEA_KIND[q->kind], r.http_status, id,
+             j ? (int)jnum(j, "pending") : -1, txt ? txt : "");
+    if (r.http_status == 200 && id > 0) {
+        s_pending = (int)jnum(j, "pending");
+        notef(LV_SYMBOL_OK " %s #%d en revisión: «%.110s»", IDEA_NAME[q->kind], id, txt ? txt : "");
+    } else if (r.http_status == 200) note(LV_SYMBOL_WARNING " No se entendió nada; no se guardó");
+    else notef(LV_SYMBOL_WARNING " %s no se guardó (HTTP %d)", IDEA_NAME[q->kind], r.http_status);
+    free(txt); papp_result_free(&r); free(q->wav); free(q->text); free(q);
+    vTaskDelete(NULL);
+}
+static void idea_send(int kind, uint8_t *wav, size_t len, const char *text)
+{
+    idea_req_t *q = calloc(1, sizeof *q);
+    if (q) { q->kind = kind; q->wav = wav; q->len = len; q->text = text ? strdup(text) : NULL; }
+    if (!q || xTaskCreatePinnedToCore(idea_task, "labidea", 8192, q, 3, NULL, 0) != pdPASS) { free(wav); if (q) free(q->text); free(q); }
+}
+static void idea_wav(uint8_t *wav, size_t len, void *ud)          // recorder task; owns wav
+{
+    int kind = (int)(intptr_t)ud;
+    s_rec_kind = -1;
+    if (len < 44 + 16000) { free(wav); note("Muy corto; no se guardó"); return; }   // under half a second
+    note("Transcribiendo…");
+    idea_send(kind, wav, len, NULL);
+}
+static void on_idea(lv_event_t *e)
+{
+    int kind = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_rec_kind >= 0) { audio_note_stop(); return; }           // second tap (either button) ends the recording
+    if (audio_recording()) { lv_label_set_text(c_note, "El micrófono está ocupado"); return; }
+    if (audio_note_start(90, idea_wav, (void *)(intptr_t)kind)) {
+        s_rec_kind = kind;
+        lv_label_set_text(c_note, "Grabando… di tu idea y toca otra vez para terminar");
+    } else lv_label_set_text(c_note, LV_SYMBOL_WARNING " No se pudo abrir el micrófono");
+}
+
+// ---- Lab ----
+enum { L_WAKE, L_SLEEP, L_FREE };
+static lv_obj_t *c_lab[3];
+static bool s_lab_ok[3];                           // what the server says it can do (L_WAKE: an address is known)
+static bool s_lab_busy;
+static int64_t s_sleep_armed;                      // first tap on "Dormir cachy" (µs), second within 6 s confirms
+static char s_wake_url[200];
+
+static void wake_url_load(void)
+{
+    nvs_handle_t h; size_t n = sizeof s_wake_url;
+    if (nvs_open("papp", NVS_READONLY, &h) != ESP_OK) return;
+    if (nvs_get_str(h, "labwake", s_wake_url, &n) != ESP_OK) s_wake_url[0] = 0;
+    nvs_close(h);
+}
+static void actions_task(void *x)                  // GET /lab/actions: capabilities, pending count, wake address
+{
+    uint8_t *body = NULL; size_t len = 0;
+    int st = papp_get("/lab/actions", &body, &len);
+    if (st == 200 && body) {
+        const char *j = (const char *)body;
+        s_lab_ok[L_SLEEP] = strstr(j, "\"sleep\":true") != NULL;
+        s_lab_ok[L_FREE] = strstr(j, "\"free\":true") != NULL;
+        s_pending = (int)jnum(j, "pending");
+        char *u = json_str(j, "wake_url");
+        if (u && !strncmp(u, "http", 4) && strlen(u) < sizeof s_wake_url && strcmp(u, s_wake_url)) {
+            strcpy(s_wake_url, u);
+            nvs_handle_t h;
+            if (nvs_open("papp", NVS_READWRITE, &h) == ESP_OK) { nvs_set_str(h, "labwake", u); nvs_commit(h); nvs_close(h); }
+        }
+        free(u);
+    }
+    s_lab_ok[L_WAKE] = s_wake_url[0] != 0;
+    ESP_LOGI(TAG, "lab actions HTTP %d: wake address %s, sleep %d, free %d, pending %d", st, s_wake_url[0] ? "known" : "unknown",
+             s_lab_ok[L_SLEEP], s_lab_ok[L_FREE], s_pending);
+    free(body);
+    vTaskDelete(NULL);
+}
+static void lab_task(void *x)
+{
+    int which = (int)(intptr_t)x & 0xff; bool dry = ((int)(intptr_t)x & 0x100) != 0;
+    int st = -1; char out[160] = "";
+    if (which == L_WAKE) {                         // straight to the lab's webhook: works while cachy and its server sleep
+        char url[240]; snprintf(url, sizeof url, "%s%s", s_wake_url, dry ? (strchr(s_wake_url, '?') ? "&f=--dry-run" : "?f=--dry-run") : "");
+        esp_http_client_config_t c = { .url = url, .timeout_ms = 60000, .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048 };
+        esp_http_client_handle_t h = esp_http_client_init(&c);
+        if (h && esp_http_client_open(h, 0) == ESP_OK) {
+            esp_http_client_fetch_headers(h);
+            st = esp_http_client_get_status_code(h);
+            int n = esp_http_client_read(h, out, sizeof out - 1); out[n > 0 ? n : 0] = 0;
+        }
+        if (h) esp_http_client_cleanup(h);
+        ESP_LOGI(TAG, "lab wake%s -> HTTP %d %.120s", dry ? " (dry-run)" : "", st, out);
+        if (st == 200) note(strstr(out, "already up") ? LV_SYMBOL_OK " cachy ya está despierta" : LV_SYMBOL_OK " Despertar cachy: enviado, tarda cerca de un minuto");
+        else notef(LV_SYMBOL_WARNING " Despertar cachy no salió (HTTP %d)", st);
+    } else {
+        char path[64]; snprintf(path, sizeof path, "/lab/action/%s%s", which == L_SLEEP ? "sleep-cachy" : "free-gpu", dry ? "?dry=1" : "");
+        papp_result_t r = {0};
+        papp_post_bytes(path, "application/json", (const uint8_t *)"{}", 2, &r);
+        st = r.http_status;
+        bool ok = st == 200 && r.tgt_text && strstr(r.tgt_text, "\"ok\":true");
+        ESP_LOGI(TAG, "lab %s%s -> HTTP %d %.120s", path, "", st, r.tgt_text ? r.tgt_text : "");
+        const char *nm = which == L_SLEEP ? "Dormir cachy" : "Liberar GPU";
+        if (ok) notef(LV_SYMBOL_OK " %s: enviado%s", nm, which == L_SLEEP ? " · despierta a las 06:00" : "");
+        else if (st == 503) notef(LV_SYMBOL_WARNING " %s: el servidor no tiene el encabezado de disparo", nm);
+        else if (st < 0 && which == L_SLEEP) notef("%s: sin respuesta del servidor (¿ya duerme?)", nm);
+        else notef(LV_SYMBOL_WARNING " %s no salió (HTTP %d)", nm, st);
+        papp_result_free(&r);
+    }
+    s_lab_busy = false;
+    vTaskDelete(NULL);
+}
+static void lab_run(int which, bool dry)
+{
+    if (s_lab_busy) return;
+    s_lab_busy = true;
+    if (xTaskCreatePinnedToCore(lab_task, "labact", 8192, (void *)(intptr_t)(which | (dry ? 0x100 : 0)), 3, NULL, 0) != pdPASS) s_lab_busy = false;
+}
+static void on_lab(lv_event_t *e)
+{
+    int which = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_lab_busy) return;
+    if (which == L_WAKE && !s_wake_url[0]) { lv_label_set_text(c_note, "Despertar cachy: falta la dirección; abre Controles una vez con el servidor en línea"); return; }
+    if (which == L_SLEEP) {
+        int64_t now = esp_timer_get_time();
+        if (now - s_sleep_armed > 6000000) { s_sleep_armed = now; lv_label_set_text(c_note, "Dormir cachy: toca otra vez para confirmar"); return; }
+        s_sleep_armed = 0;
+    }
+    lv_label_set_text(c_note, which == L_WAKE ? "Despertando cachy…" : "Enviando…");
+    lab_run(which, false);
+}
+
+// Console (main.c): lab wake [dry] | lab sleep dry | lab free dry | lab idea <text> | lab pdca <text> | lab actions
+// "sleep" and "free" only run as dry-runs from the console; the real ones need the two taps on the screen.
+void kaizen_console(const char *a)
+{
+    while (*a == ' ') a++;
+    bool dry = strstr(a, " dry") != NULL;
+    if (!strncmp(a, "wake", 4)) { wake_url_load(); if (s_wake_url[0]) lab_run(L_WAKE, dry); else ESP_LOGW(TAG, "lab wake: no address in NVS yet"); }
+    else if (!strncmp(a, "sleep", 5)) lab_run(L_SLEEP, true);
+    else if (!strncmp(a, "free", 4)) lab_run(L_FREE, true);
+    else if (!strncmp(a, "actions", 7)) { wake_url_load(); xTaskCreatePinnedToCore(actions_task, "labcfg", 6144, NULL, 3, NULL, 0); }
+    else if (!strncmp(a, "idea ", 5) || !strncmp(a, "pdca ", 5)) {
+        char esc[300], body[340]; int k = 0;
+        for (const char *p = a + 5; *p && k < (int)sizeof esc - 2; p++) { if (*p == '"' || *p == '\\') esc[k++] = '\\'; esc[k++] = *p; }
+        esc[k] = 0;
+        snprintf(body, sizeof body, "{\"text\":\"%s\"}", esc);
+        idea_send(a[0] == 'p', NULL, 0, body);
+    }
+    else ESP_LOGW(TAG, "lab: wake [dry] | sleep dry | free dry | idea <text> | pdca <text> | actions");
+}
 
 static lv_obj_t *panel(int col, int rowi, const char *title, const char *sub)
 {
@@ -277,6 +455,16 @@ static lv_obj_t *btn(lv_obj_t *p, const char *txt, uint32_t bg, uint32_t fg, int
 static void ctl_tick(lv_timer_t *t)
 {
     if (lv_screen_active() != s_ctl) return;
+    for (int i = 0; i < 2; i++) {                 // the recording button turns red and counts
+        bool rec = s_rec_kind == i;
+        lv_obj_set_style_bg_color(c_idea[i], lv_color_hex(rec ? 0xEF4444 : 0x243041), 0);
+        char b[48];
+        if (rec) snprintf(b, sizeof b, LV_SYMBOL_STOP "  %d s · toca para terminar", (int)audio_rec_seconds()); else snprintf(b, sizeof b, "%s", IDEA_BTN[i]);
+        lv_label_set_text(lv_obj_get_child(c_idea[i], 0), b);
+        lv_obj_set_style_text_color(lv_obj_get_child(c_idea[i], 0), lv_color_hex(C_TEXT), 0);
+    }
+    if (s_pending >= 0) { char b[64]; snprintf(b, sizeof b, "A revisión antes de contar · %d en espera", s_pending); lv_label_set_text(c_idea_sub, b); }
+    for (int i = 0; i < 3; i++) lv_obj_set_style_text_color(lv_obj_get_child(c_lab[i], 0), lv_color_hex(s_lab_ok[i] ? C_TEXT : C_DIM), 0);
     static const char *const KIND[2] = { "dial", "stick" };
     for (int i = 0; i < 2; i++) {
         bool on = false; int batt = -1, age = -1;
@@ -295,27 +483,31 @@ void controls_app_open(void)
 {
     if (!s_ctl) {
         lv_obj_t *row = ui_brand_frame(&s_ctl, "Controles", on_back_folder);
-        c_note = label(row, f18, C_DIM, "");
+        c_note = label(row, f18, 0xC4CED8, "");
+        lv_obj_set_width(c_note, 900);
+        lv_label_set_long_mode(c_note, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(c_note, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_t *p = panel(0, 0, "Andon", "Llamar o atender");
         for (int i = 0; i < 4; i++) {
             c_andon[i] = btn(p, ANDON[i], ANDON_C[i], C_BG, (i % 2) * 294, 44 + (i / 2) * 82, 282, 72);
             lv_obj_add_event_cb(c_andon[i], on_andon, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             andon_paint(i);
         }
-        p = panel(1, 0, "Ideas y PDCA", "Cuenta para los KPIs");
-        static const char *const IDEA[2] = { LV_SYMBOL_PLUS "  Nueva idea", LV_SYMBOL_LOOP "  Ciclo PDCA" };
+        p = panel(1, 0, "Ideas y PDCA", "A revisión antes de contar");
+        c_idea_sub = lv_obj_get_child(p, 1);
         for (int i = 0; i < 2; i++) {
-            lv_obj_t *b = btn(p, IDEA[i], 0x243041, C_DIM, i * 294, 44, 282, 154);
-            lv_obj_add_event_cb(b, on_pending, LV_EVENT_CLICKED, "Ideas y PDCA: falta decidir a dónde se guardan (D3)");
+            c_idea[i] = btn(p, IDEA_BTN[i], 0x243041, C_TEXT, i * 294, 44, 282, 154);
+            lv_obj_add_event_cb(c_idea[i], on_idea, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         }
         p = panel(0, 1, "Lab", "Acciones de un toque");
-        // D4 open: only "Dormir cachy" is shown (no route yet), plus the spare slot. "Despertar cachy" cannot go
-        // through a server that sleeps with cachy; it comes back when its route is decided.
-        lv_obj_t *lb = btn(p, LV_SYMBOL_POWER "  Dormir cachy", 0x243041, C_DIM, 0, 44, 282, 154);
-        lv_obj_add_event_cb(lb, on_pending, LV_EVENT_CLICKED, "Lab: falta decidir por dónde se manda la acción (D4)");
-        lv_obj_t *fr = btn(p, LV_SYMBOL_PLUS "  Libre", C_PANEL, C_DIM, 294, 44, 282, 154);
-        lv_obj_set_style_border_width(fr, 2, 0); lv_obj_set_style_border_color(fr, lv_color_hex(C_LINE), 0);
-        lv_obj_remove_flag(fr, LV_OBJ_FLAG_CLICKABLE);
+        static const char *const LAB[3] = { LV_SYMBOL_POWER "\nDespertar\ncachy", LV_SYMBOL_EYE_CLOSE "\nDormir\ncachy", LV_SYMBOL_REFRESH "\nLiberar\nGPU" };
+        for (int i = 0; i < 3; i++) {
+            c_lab[i] = btn(p, LAB[i], 0x243041, C_DIM, i * 196, 44, 184, 154);
+            lv_obj_set_style_text_align(lv_obj_get_child(c_lab[i], 0), LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_add_event_cb(c_lab[i], on_lab, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        }
+        wake_url_load();
+        s_lab_ok[L_WAKE] = s_wake_url[0] != 0;
         p = panel(1, 1, "Remotos", "Dial and StickS3");
         static const char *const RN[2] = { "Dial", "StickS3" };
         for (int i = 0; i < 2; i++) {
@@ -332,5 +524,6 @@ void controls_app_open(void)
         lv_timer_create(ctl_tick, 1000, NULL);
     }
     open_scr(s_ctl);
+    xTaskCreatePinnedToCore(actions_task, "labcfg", 6144, NULL, 3, NULL, 0);
     ctl_tick(NULL);
 }

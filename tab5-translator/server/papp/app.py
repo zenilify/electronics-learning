@@ -670,6 +670,127 @@ async def lab_kpi() -> dict:
     return {**_LAB["data"], "stale": False, "fetched_at": int(_LAB["t"])}
 
 
+# ---- KaizenLab "Controles": capture queue (ideas, PDCA cycles) and one-touch lab actions ----
+# Captures wait in a review queue (SQLite next to line.db). Nothing here publishes: a person reads the queue and
+# decides what goes to kaizen-lab.io. Actions call the lab's existing n8n webhooks; their addresses and the trigger
+# header live in a 0600 file on the host (PAPP_LAB_FILE), not in this repository.
+import sqlite3 as _sqlite3
+import threading as _threading
+
+_LABQ_LOCK = _threading.Lock()
+_LABQ = _sqlite3.connect(os.path.join(os.environ.get("PAPP_CACHE_DIR", "/tmp/papp-cache"), "lab_queue.db"),
+                         check_same_thread=False)
+_LABQ.execute("CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, ts REAL, kind TEXT, text TEXT, lang TEXT, "
+              "device TEXT, status TEXT DEFAULT 'pending', reviewed_ts REAL)")
+_LABQ.commit()
+LAB_KINDS = {"idea", "pdca"}
+
+
+def _lab_cfg() -> dict:
+    out = {}
+    try:
+        with open(os.environ.get("PAPP_LAB_FILE", "/run/secrets/papp_lab.env")) as f:
+            for ln in f:
+                ln = ln.strip()
+                if ln and not ln.startswith("#") and "=" in ln:
+                    k, v = ln.split("=", 1)
+                    out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+@app.post("/lab/idea", dependencies=[Depends(auth)])
+async def lab_idea(request: Request, kind: str = "idea", lang: str = "auto", device: str = "papp5") -> dict:
+    """A spoken (WAV, mono PCM16, <= 2 min) or typed (JSON {text}) idea or PDCA cycle -> review queue."""
+    if kind not in LAB_KINDS:
+        raise HTTPException(400, "kind in idea|pdca")
+    if request.headers.get("content-type", "").startswith("application/json"):
+        text = str(((await request.json()) or {}).get("text", "")).strip()
+        det = lid.detect(text) if text else ""
+    else:
+        data = await request.body()
+        if not data or len(data) > 120 * 16000 * 2 + 1024:
+            raise HTTPException(400, "need WAV audio up to 2 min")
+        try:
+            audio = read_wav(data)
+            text, det = await run_in_threadpool(pipeline.asr_long, audio, lang)
+        except BadAudio as e:
+            raise HTTPException(400, str(e)) from e
+        except UpstreamError as e:
+            raise HTTPException(502, str(e)) from e
+        text = fix_terms(text).strip()
+    if len(text) < 3:
+        return {"id": 0, "kind": kind, "text": "", "pending": _lab_pending()}      # nothing heard: nothing stored
+    with _LABQ_LOCK:
+        cur = _LABQ.execute("INSERT INTO queue(ts,kind,text,lang,device) VALUES(?,?,?,?,?)",
+                            (time.time(), kind, text[:2000], det, device[:32]))
+        _LABQ.commit()
+        rid = cur.lastrowid
+    return {"id": rid, "kind": kind, "text": text[:2000], "pending": _lab_pending()}
+
+
+def _lab_pending() -> int:
+    with _LABQ_LOCK:
+        return _LABQ.execute("SELECT COUNT(*) FROM queue WHERE status='pending'").fetchone()[0]
+
+
+@app.get("/lab/queue", dependencies=[Depends(auth)])
+async def lab_queue(status: str = "pending", limit: int = 100) -> dict:
+    with _LABQ_LOCK:
+        rows = _LABQ.execute("SELECT id,ts,kind,text,lang,device,status FROM queue WHERE (?='all' OR status=?) "
+                             "ORDER BY id DESC LIMIT ?", (status, status, max(1, min(limit, 500)))).fetchall()
+    return {"items": [dict(zip(("id", "ts", "kind", "text", "lang", "device", "status"), r)) for r in rows]}
+
+
+@app.post("/lab/queue/{item_id}", dependencies=[Depends(auth)])
+async def lab_queue_review(item_id: int, request: Request) -> dict:
+    """Review one capture: JSON {"status": "approved" | "rejected" | "pending"}. Marks it; publishes nothing."""
+    st = str(((await request.json()) or {}).get("status", ""))
+    if st not in {"approved", "rejected", "pending"}:
+        raise HTTPException(400, "status in approved|rejected|pending")
+    with _LABQ_LOCK:
+        n = _LABQ.execute("UPDATE queue SET status=?, reviewed_ts=? WHERE id=?", (st, time.time(), item_id)).rowcount
+        _LABQ.commit()
+    if not n:
+        raise HTTPException(404, "no such capture")
+    return {"id": item_id, "status": st}
+
+
+LAB_ACTIONS = {"sleep-cachy": "LAB_SLEEP_URL", "free-gpu": "LAB_FREE_URL"}
+
+
+@app.get("/lab/actions", dependencies=[Depends(auth)])
+async def lab_actions() -> dict:
+    """What the Tab5 needs for the Lab panel. wake_url is called by the Tab5 itself (this server sleeps with cachy)."""
+    c = _lab_cfg()
+    ready = bool(c.get("LAB_TRIGGER"))
+    return {"wake_url": c.get("LAB_WAKE_URL", ""), "sleep": ready and bool(c.get("LAB_SLEEP_URL")),
+            "free": ready and bool(c.get("LAB_FREE_URL")), "pending": _lab_pending()}
+
+
+@app.post("/lab/action/{name}", dependencies=[Depends(auth)])
+async def lab_action(name: str, dry: int = 0) -> dict:
+    if name not in LAB_ACTIONS:
+        raise HTTPException(404, "action in " + "|".join(sorted(LAB_ACTIONS)))
+    c = _lab_cfg()
+    url, trig = c.get(LAB_ACTIONS[name], ""), c.get("LAB_TRIGGER", "")
+    if not url or not trig:
+        raise HTTPException(503, "action not configured on this server (address or trigger header missing)")
+    if dry:
+        url += ("&" if "?" in url else "?") + "f=--dry-run"
+
+    def call():
+        try:
+            r = requests.post(url, json={}, headers={"X-Zenilify-Trigger": trig}, timeout=40)
+            return r.status_code, r.text[:300]
+        except requests.RequestException as e:          # a sleeping cachy cuts its own request: that is success
+            return (202, "sent; no answer") if name == "sleep-cachy" and not dry else (502, type(e).__name__)
+    status, body = await run_in_threadpool(call)
+    return {"action": name, "dry": bool(dry), "status": status, "ok": status < 300, "output": body}
+
+
+
 @app.post("/line/reset", dependencies=[Depends(auth)])
 async def line_reset(request: Request) -> dict:
     return await _line_call(LINE.reset, await _json(request))
