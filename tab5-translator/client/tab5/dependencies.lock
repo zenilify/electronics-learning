@@ -499,12 +499,95 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 9.6.0~1
+  m5stack/M5HAL:
+    component_hash: 60c409df0a9dd611dd43134245caab6b02c71e8fb63d1b87ab473ca44ee3b06f
+    dependencies:
+    - name: idf
+      version: '>=5.0'
+    - git: https://github.com/m5stack/M5Utility.git
+      name: m5stack/M5Utility
+      version: main
+    source:
+      git: https://github.com/m5stack/M5HAL.git
+      path: .
+      type: git
+    targets:
+    - esp32
+    - esp32s3
+    - esp32s2
+    - esp32c3
+    - esp32c6
+    - esp32p4
+    - esp32h2
+    - esp32c5
+    - esp32c61
+    version: e3a84320f21bb48062f8101301020e946182a71d
+  m5stack/M5Unit-NFC:
+    component_hash: d968ef021e369177d896edd3a7e0b4a996bbd1318ec438b65848d863a60f33cb
+    dependencies:
+    - name: idf
+      version: '>=5.1'
+    - git: https://github.com/m5stack/M5UnitUnified.git
+      name: m5stack/M5UnitUnified
+      version: main
+    - git: https://github.com/m5stack/M5Utility.git
+      name: m5stack/M5Utility
+      version: main
+    source:
+      git: https://github.com/m5stack/M5Unit-NFC.git
+      path: .
+      type: git
+    targets:
+    - esp32
+    - esp32s3
+    - esp32c3
+    - esp32c5
+    - esp32c6
+    - esp32h2
+    - esp32p4
+    version: 733f4b76339767ec60a6283d919eb9c757e77b19
+  m5stack/M5UnitUnified:
+    component_hash: 6f52db873dbab79f119d93fa8639d850325a1d3341877f0c6d8885baebc0f153
+    dependencies:
+    - name: idf
+      version: '>=5.1'
+    - git: https://github.com/m5stack/M5HAL.git
+      name: m5stack/M5HAL
+      version: main
+    - git: https://github.com/m5stack/M5Utility.git
+      name: m5stack/M5Utility
+      version: main
+    source:
+      git: https://github.com/m5stack/M5UnitUnified.git
+      path: .
+      type: git
+    targets:
+    - esp32
+    - esp32s3
+    - esp32c3
+    - esp32c5
+    - esp32c6
+    - esp32c61
+    - esp32p4
+    - esp32h2
+    version: e4a76019f83702320101b5989cee9d1600a35b3b
+  m5stack/M5Utility:
+    component_hash: 051b6c2367ce52dd8b42d1e4ba28586ebf48a538dfe81f47a281ede95dc243eb
+    dependencies:
+    - name: idf
+      version: '>=5.0'
+    source:
+      git: https://github.com/m5stack/M5Utility.git
+      path: .
+      type: git
+    version: 336195d0f9466332552b337b94cab72f83c8d2ca
 direct_dependencies:
 - espressif/esp_hosted
 - espressif/esp_wifi_remote
 - espressif/m5stack_tab5
 - espressif/mdns
 - idf
-manifest_hash: 7199d2eb23912b8a796a2a93b4c387686145c9b49ec8eb6a026ffdf720fc781d
+- m5stack/M5Unit-NFC
+manifest_hash: 9367563d42b5778940b0a7ed0c6573795478b855044246d7d1d1e1e3ea82d8fb
 target: esp32p4
 version: 3.0.0

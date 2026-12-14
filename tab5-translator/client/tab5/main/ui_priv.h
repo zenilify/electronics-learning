@@ -44,3 +44,4 @@ void home_open_type(void);
 void kaizen_folder_open(void);
 void kpi_app_open(void);
 void controls_app_open(void);
+void nfc_app_open(void);   // 0.5.3: Unit NFC on the Grove port (nfc_app.c)

@@ -708,9 +708,9 @@ static void open_soon(int i)
 
 // ---------- home (0.5.1: brand bar on every new screen, 4 x 2 grid, KaizenLab folder) ----------
 // Design: artifact "PAPP OS home page redesign", boards Home / Traductor / KaizenLab / Línea / Controles (Erick,
-// 2026-12-12). Home has five tiles and three free slots; Subtítulos, Diálogo and Cámara left the home page (Cámara
+// 2026-12-12). Home has five tiles and three free slots (0.5.3: six, NFC added); Subtítulos, Diálogo and Cámara left the home page (Cámara
 // is opened from Traductor). The brand bar, the footer and the back+title row are shared with kaizen.c and ui.c.
-typedef enum { A_TRANSLATE, A_TYPE, A_PHRASE, A_PLACES, A_CONV, A_SETTINGS, A_CAM, A_NOTES, A_DIALOG, A_SUBS, A_LINE, A_REMOTES, A_EVENT, A_TRAVEL, A_KAIZEN, A_CONTROLS, A_SOON0 } app_id_t;
+typedef enum { A_TRANSLATE, A_TYPE, A_PHRASE, A_PLACES, A_CONV, A_SETTINGS, A_CAM, A_NOTES, A_DIALOG, A_SUBS, A_LINE, A_REMOTES, A_EVENT, A_TRAVEL, A_KAIZEN, A_CONTROLS, A_NFC, A_SOON0 } app_id_t;
 typedef struct { const char *icon, *name, *sub; uint32_t col; int id; } tile_t;   // icon NULL = microphone, "" = folder
 static const tile_t TILES[] = {
     { NULL,             "Traductor", "Voice, text and camera", C_TEAL,   A_TRANSLATE },
@@ -718,6 +718,7 @@ static const tile_t TILES[] = {
     { LV_SYMBOL_FILE,   "Notas",     "Voice notes",            C_VIOLET, A_NOTES },
     { "",               "KaizenLab", "Línea and Controles",    0x243041, A_KAIZEN },
     { LV_SYMBOL_GPS,    "Viaje",     "Phrases, places, money", C_GREEN,  A_TRAVEL },
+    { LV_SYMBOL_WIFI,   "NFC",       "Tags y tarjetas",        C_BLUE,   A_NFC },     // 0.5.3: Unit NFC on Port A
 };
 #define TILE_N (int)(sizeof TILES / sizeof TILES[0])
 static const tile_t TRAVEL[] = {
@@ -750,6 +751,7 @@ static void open_app(int id)
     case A_TRAVEL:    if (!s_travel) build_travel(); open_scr(s_travel); break;
     case A_KAIZEN:    kaizen_folder_open(); break;
     case A_CONTROLS:  controls_app_open(); break;
+    case A_NFC:       nfc_app_open(); break;
     case A_REMOTES:   if (!s_rem) build_remotes(); open_scr(s_rem); rem_tick(NULL); break;
     case A_SETTINGS:  if (!s_set) build_settings(); open_scr(s_set); net_request_scan(); set_refresh(NULL); break;
     default:          open_soon(id - A_SOON0); break;

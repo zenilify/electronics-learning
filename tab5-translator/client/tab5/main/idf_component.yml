@@ -5,3 +5,6 @@ dependencies:
   espressif/esp_wifi_remote: "1.6.5"       # same pins ESPHome 2026.10.2 uses for esp32_hosted 2.x
   espressif/esp_hosted: "3.0.10"         # 0.5.0: same host as Pocket Shell on Tab5 #2; C6 runs the 3.0.10 coprocessor with Bluetooth LE
   espressif/mdns: ">=1.8.0"                # find the MacBook offline brain (_papp._tcp, T5-B)
+  m5stack/M5Unit-NFC:                      # 0.5.3: Unit NFC (U216, ST25R3916) on the Grove port
+    git: https://github.com/m5stack/M5Unit-NFC.git
+    version: 733f4b76339767ec60a6283d919eb9c757e77b19

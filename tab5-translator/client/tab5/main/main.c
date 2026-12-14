@@ -32,6 +32,7 @@
 #include "restart.h"
 #include "camera.h"
 #include "usbport.h"
+#include "nfc_unit.h"
 
 static const char *TAG = "papp";
 void shot_console(int quality);              // shot.c
@@ -317,6 +318,12 @@ static void console_task(void *a)
             float adb = 37.5f; int gmax = 12;
             if (sscanf(line + 8, "%f %d", &adb, &gmax) >= 1) audio_stream_tune(adb, gmax);
         }
+        else if (!strcmp(line, "nfc scan")) nfc_unit_scan();
+        else if (!strcmp(line, "nfc swap")) nfc_unit_scan_swapped();
+        else if (!strcmp(line, "nfc")) {                // 0.5.3: Unit NFC state
+            nfc_state_t st; nfc_unit_state(&st);
+            ESP_LOGI(TAG, "nfc present=%d in_field=%d count=%lu last=%s %s", st.present, st.in_field, (unsigned long)st.count, st.uid, st.type);
+        }
         else if (!strcmp(line, "status")) {
             char ub[200]; usbport_describe(ub, sizeof ub, false);
             // the leading fields keep their order (bench scripts and old logs grep "status wifi="); new ones go at the end
@@ -408,6 +415,9 @@ void app_main(void)
     svc_start();
     remotes_start();                           // StickS3 / Dial over UDP 47800 (protocol v1, T5-R)
     if (settings_get_u8("kbd", 0)) kbd_start();   // 0.5.0: touch only. The Tab5 Keyboard driver starts only with NVS kbd=1; console `key` still works
+    // 0.5.3: Unit NFC on the Grove port, unless the port is taken (Ext.Port1 keyboard needs I2C_NUM_0; the ESP-NOW
+    // UART bridge uses G53/G54). No unit = one log line, nothing else changes.
+    if (!settings_get_u8("kbd", 0) && settings_get_u8("t5brx", 255) == 255) nfc_unit_start();
     sd_mount();                       // after the C6 (slot 1) so both slots share one initialised host
     xTaskCreate(console_task, "console", 6144, NULL, 2, NULL);
     xTaskCreate(uiwd_task, "uiwd", 3072, NULL, 6, NULL);
